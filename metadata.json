@@ -1,0 +1,6 @@
+{
+  "name": "OneLock",
+  "description": "Offline Samsung One UI-inspired app locker with hashed PIN, fingerprint unlock, Quick Settings tile, and unlock song playback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

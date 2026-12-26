@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">OneLock</string>
+    <string name="tile_lock_now">Lock now</string>
+    <string name="accessibility_service_label">OneLock Protection</string>
+    <string name="accessibility_service_description">Detects when a locked app opens so OneLock can show the lock screen. OneLock does not read text, passwords, or screen content, and works completely offline with no internet permission.</string>
+    <string name="biometric_title">Unlock %1$s</string>
+    <string name="biometric_subtitle">Use fingerprint or face recognition to continue</string>
+    <string name="biometric_negative">Use PIN</string>
+    <string name="biometric_settings_title">Confirm your identity</string>
+    <string name="biometric_settings_subtitle">Verify with fingerprint or face to open OneLock</string>
+    <string name="biometric_change_pin_subtitle">Verify to change your PIN</string>
+</resources>

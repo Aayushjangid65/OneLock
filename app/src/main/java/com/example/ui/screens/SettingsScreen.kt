@@ -39,6 +39,8 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Power
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.ScreenLockPortrait
 import androidx.compose.material.icons.rounded.Screenshot
@@ -48,9 +50,9 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Swipe
-import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -81,9 +83,12 @@ import com.example.core.AppSettings
 import com.example.core.AttemptLogEntry
 import com.example.core.BiometricCapabilities
 import com.example.core.BiometricStatus
+import com.example.core.InstalledApp
 import com.example.core.KeypadAlignment
+import com.example.core.LockSchedule
 import com.example.core.LockScreenStyle
 import com.example.core.LockStore
+import com.example.core.RelockTiming
 import com.example.core.ThemeMode
 import com.example.ui.components.OneUiAssetBadge
 import com.example.ui.components.OneUiDivider
@@ -110,6 +115,7 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
+    installedApps: List<InstalledApp>,
     attemptLogs: List<AttemptLogEntry>,
     biometricStatus: BiometricStatus,
     biometricCapabilities: BiometricCapabilities,
@@ -123,7 +129,12 @@ fun SettingsScreen(
     onTestBiometrics: () -> Unit,
     onOpenBiometricSettings: () -> Unit,
     onRequestChangePin: () -> Unit,
-    onToggleRelockDelay: (Boolean) -> Unit,
+    onSelectRelockTiming: (RelockTiming) -> Unit,
+    onUpsertSchedule: (LockSchedule) -> Unit,
+    onToggleSchedule: (String, Boolean) -> Unit,
+    onDeleteSchedule: (String) -> Unit,
+    onRequestExportBackup: () -> Unit,
+    onRequestImportBackup: () -> Unit,
     onToggleScrambledKeypad: (Boolean) -> Unit,
     onToggleFlipToLock: (Boolean) -> Unit,
     onToggleShakeToLock: (Boolean) -> Unit,
@@ -149,12 +160,36 @@ fun SettingsScreen(
     onToggleKeypadHaptics: (Boolean) -> Unit,
     onToggleLockBatteryDate: (Boolean) -> Unit,
     onToggleBigClock: (Boolean) -> Unit,
+    onToggleHideAppName: (Boolean) -> Unit,
     onPreviewLockScreen: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ajColors = LocalAjColors.current
     var showLogDialog by remember { mutableStateOf(false) }
+    var showScheduleEditor by remember { mutableStateOf(false) }
+    var editingSchedule by remember { mutableStateOf<LockSchedule?>(null) }
     var draftMessage by remember(settings.lockScreenMessage) { mutableStateOf(settings.lockScreenMessage) }
+
+    if (showScheduleEditor) {
+        ScheduleEditorDialog(
+            existing = editingSchedule,
+            installedApps = installedApps,
+            onSave = { schedule ->
+                onUpsertSchedule(schedule)
+                showScheduleEditor = false
+                editingSchedule = null
+            },
+            onDelete = { id ->
+                onDeleteSchedule(id)
+                showScheduleEditor = false
+                editingSchedule = null
+            },
+            onDismiss = {
+                showScheduleEditor = false
+                editingSchedule = null
+            }
+        )
+    }
 
     if (showLogDialog) {
         val formatter = remember { SimpleDateFormat("MMM d · h:mm a", Locale.getDefault()) }
@@ -367,20 +402,70 @@ fun SettingsScreen(
                     onCheckedChange = onToggleLockOnPowerSave
                 )
                 OneUiDivider()
-                SettingsSwitchRow(
-                    icon = Icons.Rounded.Timer,
-                    assetIconRes = R.drawable.ic_onelock_smart_triggers,
-                    badgeColor = SamsungCatBlue,
-                    title = "30-second relock delay",
-                    subtitle = if (settings.relockDelay30sEnabled) {
-                        "Grace window active (screen off relocks)"
-                    } else {
-                        "Relock immediately on leaving app"
-                    },
-                    checked = settings.relockDelay30sEnabled,
-                    testTag = "setting_relock_delay_switch",
-                    onCheckedChange = onToggleRelockDelay
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 14.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(bottom = 10.dp)
+                    ) {
+                        OneUiAssetBadge(
+                            iconRes = R.drawable.ic_onelock_smart_triggers,
+                            contentDescription = null,
+                            size = 40.dp
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Re-lock timing",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = settings.relockTiming.description,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        RelockTiming.entries.forEach { timing ->
+                            val selected = settings.relockTiming == timing
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    ajColors.cardSubtle
+                                },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .clickable { onSelectRelockTiming(timing) }
+                                    .testTag("setting_relock_timing_${timing.name.lowercase()}")
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = timing.label,
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 OneUiDivider()
                 SettingsSwitchRow(
                     icon = Icons.Rounded.Screenshot,
@@ -415,6 +500,23 @@ fun SettingsScreen(
                     subtitle = "On · Cooldown after 5 wrong tries"
                 )
             }
+        }
+
+        // Time Schedules Group
+        item(key = "schedules_label") { OneUiSectionLabel("Time schedules") }
+        item(key = "schedules_card") {
+            SchedulesCard(
+                schedules = settings.schedules,
+                onToggleSchedule = onToggleSchedule,
+                onEditSchedule = { schedule ->
+                    editingSchedule = schedule
+                    showScheduleEditor = true
+                },
+                onAddSchedule = {
+                    editingSchedule = null
+                    showScheduleEditor = true
+                }
+            )
         }
 
         // Sounds Group
@@ -650,9 +752,17 @@ fun SettingsScreen(
                     assetIconRes = R.drawable.ic_onelock_setup_guide,
                     badgeColor = if (batteryUnrestricted) SamsungCatEmerald else SamsungCatAmber,
                     title = "Battery",
-                    subtitle = if (batteryUnrestricted) "Unrestricted" else "Tap → Battery → Unrestricted",
+                    subtitle = if (batteryUnrestricted) "Unrestricted" else "Tap → Battery → Unrestricted (Samsung)",
                     testTag = "setting_battery_row",
                     onClick = onOpenBattery
+                )
+                OneUiDivider()
+                SettingsInfoRow(
+                    icon = Icons.Rounded.Shield,
+                    assetIconRes = R.drawable.ic_onelock_anti_snoop,
+                    badgeColor = SamsungCatSlate,
+                    title = "Usage Access & Overlay",
+                    subtitle = "Not needed — OneLock uses Accessibility Service only"
                 )
                 OneUiDivider()
                 Column(
@@ -678,6 +788,30 @@ fun SettingsScreen(
                         Text("Lock all apps now", style = MaterialTheme.typography.labelLarge)
                     }
                 }
+            }
+        }
+
+        // Encrypted Offline Backup & Transfer
+        item(key = "backup_label") { OneUiSectionLabel("Backup and transfer") }
+        item(key = "backup_card") {
+            OneUiGroupedCard {
+                SettingsActionRow(
+                    icon = Icons.Rounded.SaveAlt,
+                    badgeColor = SamsungCatBlue,
+                    title = "Export encrypted backup",
+                    subtitle = "Save apps, schedules & settings offline (no PIN)",
+                    testTag = "setting_export_backup_row",
+                    onClick = onRequestExportBackup
+                )
+                OneUiDivider()
+                SettingsActionRow(
+                    icon = Icons.Rounded.Restore,
+                    badgeColor = SamsungCatEmerald,
+                    title = "Import encrypted backup",
+                    subtitle = "Restore from a .onelock file (keeps current PIN)",
+                    testTag = "setting_import_backup_row",
+                    onClick = onRequestImportBackup
+                )
             }
         }
 
@@ -922,6 +1056,16 @@ fun SettingsScreen(
 
                 OneUiDivider()
 
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.VisibilityOff,
+                    badgeColor = SamsungCatSlate,
+                    title = "Hide locked app name",
+                    subtitle = "Show \"Protected app\" instead of app name & icon",
+                    checked = settings.hideAppNameOnLockScreenEnabled,
+                    testTag = "setting_hide_app_name_switch",
+                    onCheckedChange = onToggleHideAppName
+                )
+                OneUiDivider()
                 SettingsSwitchRow(
                     icon = Icons.Rounded.Vibration,
                     badgeColor = SamsungCatIndigo,

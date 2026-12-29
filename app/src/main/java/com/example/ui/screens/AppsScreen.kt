@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -65,8 +66,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.AppProfile
+import com.example.core.EffectiveLockReason
+import com.example.core.EffectiveLockStatus
 import com.example.core.InstalledApp
 import com.example.core.InstalledAppsRepository
+import com.example.core.LockRuleEvaluator
+import com.example.core.LockSchedule
+import com.example.core.RelockTiming
+import com.example.core.ScheduleMode
 import com.example.ui.components.OneUiAssetBadge
 import com.example.ui.components.OneUiDivider
 import com.example.ui.components.OneUiGroupedCard
@@ -91,17 +98,25 @@ fun AppsScreen(
     apps: List<InstalledApp>,
     isLoadingApps: Boolean,
     lockedPackages: Set<String>,
+    globalRelockTiming: RelockTiming,
+    perAppRelockTimings: Map<String, RelockTiming>,
+    schedules: List<LockSchedule>,
+    tempUnlockedExpiryWallMs: Map<String, Long>,
     profiles: List<AppProfile>,
     accessibilityEnabled: Boolean,
     batteryUnrestricted: Boolean,
     lockedFirstSortEnabled: Boolean,
     onToggleLockedFirstSort: (Boolean) -> Unit,
     onToggleAppLock: (InstalledApp, Boolean) -> Unit,
+    onSetPerAppRelockTiming: (InstalledApp, RelockTiming?) -> Unit,
+    onTempUnlockApp: (InstalledApp) -> Unit,
+    onRelockAppNow: (InstalledApp) -> Unit,
     onActivateUninstallGuard: () -> Unit,
     onActivateSamsungGuard: () -> Unit,
     onLockExceptEssentials: () -> Unit,
     onUnlockAll: () -> Unit,
     onSaveProfile: (String) -> Unit,
+    onUpdateProfile: (AppProfile, String, Set<String>) -> Unit,
     onApplyProfile: (AppProfile) -> Unit,
     onDeleteProfile: (AppProfile) -> Unit,
     onOpenAccessibility: () -> Unit,
@@ -116,6 +131,7 @@ fun AppsScreen(
     var showUnlockAllDialog by remember { mutableStateOf(false) }
     var newProfileName by remember { mutableStateOf("") }
     var profileToManage by remember { mutableStateOf<AppProfile?>(null) }
+    var selectedAppForRules by remember { mutableStateOf<InstalledApp?>(null) }
 
     val filteredApps = remember(apps, lockedPackages, searchQuery, activeFilter, lockedFirstSortEnabled) {
         val q = searchQuery.trim().lowercase()
@@ -209,23 +225,67 @@ fun AppsScreen(
     }
 
     profileToManage?.let { profile ->
+        var editName by remember(profile.id) { mutableStateOf(profile.name) }
+        val sameAsCurrent = profile.packages == lockedPackages
         AlertDialog(
             onDismissRequest = { profileToManage = null },
             shape = RoundedCornerShape(28.dp),
             containerColor = ajColors.cardSurface,
-            title = { Text(profile.name, fontWeight = FontWeight.SemiBold) },
+            title = { Text("Edit profile", fontWeight = FontWeight.SemiBold) },
             text = {
-                Text(
-                    text = "Locks ${profile.packages.size} ${if (profile.packages.size == 1) "app" else "apps"}. Apply now or remove?",
-                    style = MaterialTheme.typography.bodyMedium
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = editName,
+                        onValueChange = { if (it.length <= 24) editName = it },
+                        label = { Text("Profile name") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_edit_name_input")
+                    )
+                    Text(
+                        text = "Currently stores ${profile.packages.size} ${if (profile.packages.size == 1) "app" else "apps"}.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = ajColors.cardSubtle,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = editName.trim().isNotEmpty()) {
+                                onUpdateProfile(profile, editName.trim(), lockedPackages)
+                                profileToManage = null
+                            }
+                            .testTag("profile_update_current_button")
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            Text(
+                                text = if (sameAsCurrent) "Save name change" else "Update with current ${lockedPackages.size} locked apps",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = if (sameAsCurrent) {
+                                    "Keeps the same locked apps list"
+                                } else {
+                                    "Replaces profile apps with your current selection"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         onApplyProfile(profile)
                         profileToManage = null
-                    }
+                    },
+                    modifier = Modifier.testTag("profile_apply_button")
                 ) {
                     Text("Apply", fontWeight = FontWeight.SemiBold)
                 }
@@ -235,7 +295,8 @@ fun AppsScreen(
                     onClick = {
                         onDeleteProfile(profile)
                         profileToManage = null
-                    }
+                    },
+                    modifier = Modifier.testTag("profile_delete_button")
                 ) {
                     Text("Delete", color = ajColors.coral)
                 }
@@ -272,6 +333,42 @@ fun AppsScreen(
                     Text("Cancel")
                 }
             }
+        )
+    }
+
+    selectedAppForRules?.let { app ->
+        val isManuallyLocked = lockedPackages.contains(app.packageName)
+        val effectiveStatus = LockRuleEvaluator.evaluateNow(
+            packageName = app.packageName,
+            isManuallyLocked = isManuallyLocked,
+            schedules = schedules
+        )
+        val tempExpiry = tempUnlockedExpiryWallMs[app.packageName]
+        val remainingTempMin = if (tempExpiry == null) {
+            0
+        } else {
+            val leftMs = tempExpiry - System.currentTimeMillis()
+            if (leftMs <= 0L) 0 else kotlin.math.ceil(leftMs / 60_000.0).toInt()
+        }
+        val relatedSchedules = schedules.filter { s ->
+            when (s.mode) {
+                ScheduleMode.UNLOCK_DURING -> s.packages.isEmpty() || s.packages.contains(app.packageName)
+                ScheduleMode.LOCK_DURING -> s.packages.contains(app.packageName)
+            }
+        }
+        AppRulesBottomSheet(
+            app = app,
+            isManuallyLocked = isManuallyLocked,
+            effectiveStatus = effectiveStatus,
+            globalRelockTiming = globalRelockTiming,
+            overrideRelockTiming = perAppRelockTimings[app.packageName],
+            tempUnlockRemainingMinutes = remainingTempMin,
+            relatedSchedules = relatedSchedules,
+            onToggleLock = { onToggleAppLock(app, it) },
+            onSelectRelockTiming = { timing -> onSetPerAppRelockTiming(app, timing) },
+            onTempUnlockFiveMin = { onTempUnlockApp(app) },
+            onRelockNow = { onRelockAppNow(app) },
+            onDismiss = { selectedAppForRules = null }
         )
     }
 
@@ -670,8 +767,8 @@ fun AppsScreen(
                     AppFilter.entries.forEach { filter ->
                         val count = when (filter) {
                             AppFilter.ALL -> apps.size
-                            AppFilter.LOCKED -> lockedPackages.size
-                            AppFilter.UNLOCKED -> (apps.size - lockedPackages.size).coerceAtLeast(0)
+                            AppFilter.LOCKED -> apps.count { lockedPackages.contains(it.packageName) }
+                            AppFilter.UNLOCKED -> apps.count { !lockedPackages.contains(it.packageName) }
                         }
                         val selected = activeFilter == filter
                         Surface(
@@ -772,6 +869,15 @@ fun AppsScreen(
                     bottomEnd = if (isLast) 28.dp else 0.dp
                 )
                 val isLocked = lockedPackages.contains(app.packageName)
+                val tempExpiryWall = tempUnlockedExpiryWallMs[app.packageName]
+                val effectiveStatus = remember(app.packageName, isLocked, schedules) {
+                    LockRuleEvaluator.evaluateNow(
+                        packageName = app.packageName,
+                        isManuallyLocked = isLocked,
+                        schedules = schedules
+                    )
+                }
+                val timingOverride = perAppRelockTimings[app.packageName]
 
                 Surface(
                     modifier = Modifier
@@ -784,7 +890,13 @@ fun AppsScreen(
                         AppLockRow(
                             app = app,
                             isLocked = isLocked,
-                            onToggle = { onToggleAppLock(app, it) }
+                            effectiveStatus = effectiveStatus,
+                            timingOverride = timingOverride,
+                            tempUnlockExpiryWallMs = tempExpiryWall,
+                            onRowClick = { selectedAppForRules = app },
+                            onToggle = { onToggleAppLock(app, it) },
+                            onTempUnlock = { onTempUnlockApp(app) },
+                            onRelockNow = { onRelockAppNow(app) }
                         )
                         if (!isLast) {
                             OneUiDivider(startIndentDp = 76)
@@ -800,11 +912,27 @@ fun AppsScreen(
 private fun AppLockRow(
     app: InstalledApp,
     isLocked: Boolean,
-    onToggle: (Boolean) -> Unit
+    effectiveStatus: EffectiveLockStatus,
+    timingOverride: RelockTiming?,
+    tempUnlockExpiryWallMs: Long?,
+    onRowClick: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+    onTempUnlock: () -> Unit,
+    onRelockNow: () -> Unit
 ) {
     val context = LocalContext.current
     val ajColors = LocalAjColors.current
     var iconBitmap by remember(app.packageName) { mutableStateOf<ImageBitmap?>(null) }
+
+    val remainingTempMin = remember(tempUnlockExpiryWallMs, isLocked) {
+        if (!isLocked || tempUnlockExpiryWallMs == null) {
+            0
+        } else {
+            val leftMs = tempUnlockExpiryWallMs - System.currentTimeMillis()
+            if (leftMs <= 0L) 0 else kotlin.math.ceil(leftMs / 60_000.0).toInt()
+        }
+    }
+    val hasTempUnlock = isLocked && remainingTempMin > 0
 
     LaunchedEffect(app.packageName) {
         iconBitmap = InstalledAppsRepository.getAppIcon(context, app.packageName)
@@ -813,7 +941,7 @@ private fun AppLockRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onToggle(!isLocked) }
+            .clickable(onClick = onRowClick)
             .padding(horizontal = 18.dp, vertical = 12.dp)
             .testTag("app_row_${app.packageName}"),
         verticalAlignment = Alignment.CenterVertically
@@ -901,16 +1029,46 @@ private fun AppLockRow(
                     }
                 }
             }
+            val overrideSuffix = if (timingOverride != null) " · ${timingOverride.label}" else ""
             Text(
-                text = if (isLocked) "Locked" else "Unlocked",
+                text = when {
+                    hasTempUnlock -> "Unlocked · ${remainingTempMin}m left"
+                    effectiveStatus.reason == EffectiveLockReason.SCHEDULE_PAUSED ->
+                        "Paused · ${effectiveStatus.activeScheduleName ?: "Schedule"}$overrideSuffix"
+                    effectiveStatus.reason == EffectiveLockReason.SCHEDULE_LOCK ->
+                        "Scheduled · ${effectiveStatus.activeScheduleName ?: "Lock"}$overrideSuffix"
+                    isLocked -> "Locked$overrideSuffix"
+                    timingOverride != null -> "Unlocked · ${timingOverride.label}"
+                    else -> "Unlocked"
+                },
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (isLocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = when {
+                    hasTempUnlock -> SamsungCatAmber
+                    effectiveStatus.reason == EffectiveLockReason.SCHEDULE_PAUSED -> SamsungCatEmerald
+                    effectiveStatus.reason == EffectiveLockReason.SCHEDULE_LOCK -> MaterialTheme.colorScheme.primary
+                    isLocked -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
-        Spacer(modifier = Modifier.width(8.dp))
+        if (isLocked) {
+            IconButton(
+                onClick = { if (hasTempUnlock) onRelockNow() else onTempUnlock() },
+                modifier = Modifier.testTag("app_temp_unlock_${app.packageName}")
+            ) {
+                Icon(
+                    imageVector = if (hasTempUnlock) Icons.Rounded.Lock else Icons.Rounded.Timer,
+                    contentDescription = if (hasTempUnlock) "Re-lock ${app.label} now" else "Unlock ${app.label} for 5 minutes",
+                    tint = if (hasTempUnlock) SamsungCatAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        } else {
+            Spacer(modifier = Modifier.width(8.dp))
+        }
 
         OneUiSwitch(
             checked = isLocked,

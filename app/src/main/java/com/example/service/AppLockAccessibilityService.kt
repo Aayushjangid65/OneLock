@@ -60,6 +60,7 @@ class AppLockAccessibilityService : AccessibilityService(), SensorEventListener 
         isScreenInteractive = (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
 
         refreshIgnoredPackages()
+        LockStateManager.restoreFromStore(this, store)
         registerScreenStateReceiver()
         observeFlipToLockSetting()
     }
@@ -69,6 +70,18 @@ class AppLockAccessibilityService : AccessibilityService(), SensorEventListener 
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
         if (pkg.isBlank()) return
+
+        // Guard against missed ACTION_SCREEN_OFF broadcasts during service restart
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null && !pm.isInteractive) {
+            isScreenInteractive = false
+            return
+        }
+        isScreenInteractive = true
+
+        // Ignore transient overlays, toasts, popups, IMEs, biometric sheets, share sheets
+        val className = event.className?.toString().orEmpty()
+        if (isTransientWindowClass(className)) return
 
         LockStateManager.onForegroundPackageChanged(
             context = this,
@@ -182,8 +195,10 @@ class AppLockAccessibilityService : AccessibilityService(), SensorEventListener 
         if (isSensorRegistered) {
             runCatching { sensorManager?.unregisterListener(this) }
             isSensorRegistered = false
-            faceDownStartMs = 0L
         }
+        faceDownStartMs = 0L
+        shakeCount = 0
+        lastShakeAtMs = 0L
     }
 
     private fun refreshIgnoredPackages() {
@@ -213,6 +228,9 @@ class AppLockAccessibilityService : AccessibilityService(), SensorEventListener 
                             LockStateManager.lockAllNow(this@AppLockAccessibilityService)
                         }
                     }
+                    Intent.ACTION_INPUT_METHOD_CHANGED -> {
+                        refreshIgnoredPackages()
+                    }
                     PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
                         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
                         if (pm?.isPowerSaveMode == true &&
@@ -228,6 +246,7 @@ class AppLockAccessibilityService : AccessibilityService(), SensorEventListener 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_INPUT_METHOD_CHANGED)
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
         }
@@ -248,11 +267,41 @@ class AppLockAccessibilityService : AccessibilityService(), SensorEventListener 
         private const val SHAKE_RESET_WINDOW_MS = 650L
         private const val SHAKE_LOCK_COOLDOWN_MS = 2_500L
 
+        private fun isTransientWindowClass(className: String): Boolean {
+            if (className.isBlank()) return false
+            val cls = className.lowercase()
+            return cls.contains("toast") ||
+                cls.contains("popupwindow") ||
+                cls.contains("softinputwindow") ||
+                cls.contains("inputmethod") ||
+                cls.contains("biometricprompt") ||
+                cls.contains("credentialmanager") ||
+                cls.contains("autofill") ||
+                cls.contains("edgepanel") ||
+                cls.contains("volumeui") ||
+                cls.contains("notificationpanel") ||
+                cls.contains("statusbartop")
+        }
+
         private val DEFAULT_IGNORED_PACKAGES = setOf(
             "com.android.systemui",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.android.intentresolver",
+            "com.google.android.gms",
+            "com.google.android.providers.media.module",
+            "com.android.providers.media.module",
+            "com.android.providers.media",
+            "com.android.documentsui",
+            "com.google.android.documentsui",
             "com.samsung.android.honeyboard",
             "com.samsung.android.app.smartcapture",
+            "com.samsung.android.app.sharelive",
+            "com.samsung.android.app.cocktailbarservice",
+            "com.samsung.android.app.clipboardedge",
             "com.samsung.android.biometrics.app.setting",
+            "com.samsung.android.incallui",
+            "com.android.incallui",
             "com.google.android.inputmethod.latin",
             "android"
         )

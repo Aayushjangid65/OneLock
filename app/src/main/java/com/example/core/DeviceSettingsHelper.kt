@@ -43,7 +43,7 @@ object DeviceSettingsHelper {
     }
 
     /**
-     * Opens AJ Lock's App info screen so on Samsung Galaxy A34 / One UI 9.0 the user can
+     * Opens OneLock's App info screen so on Samsung Galaxy A34 / One UI 9.0 the user can
      * tap Battery -> Unrestricted (and also Allow restricted settings if needed).
      */
     fun openBatterySettings(context: Context) {

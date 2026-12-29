@@ -76,9 +76,9 @@ import kotlin.random.Random
 fun OneUiLargeHeader(
     title: String,
     subtitle: String,
+    modifier: Modifier = Modifier,
     badge: (@Composable () -> Unit)? = null,
-    centered: Boolean = true,
-    modifier: Modifier = Modifier
+    centered: Boolean = true
 ) {
     Column(
         modifier = modifier
@@ -218,8 +218,8 @@ fun OneUiStatusPill(
     label: String,
     dotColor: Color,
     containerColor: Color,
-    textColor: Color = dotColor,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    textColor: Color = dotColor
 ) {
     Surface(
         modifier = modifier,
@@ -331,9 +331,9 @@ fun OneUiIconBadge(
 @Composable
 fun OneUiAssetBadge(
     @DrawableRes iconRes: Int,
+    modifier: Modifier = Modifier,
     contentDescription: String? = null,
-    size: Dp = 40.dp,
-    modifier: Modifier = Modifier
+    size: Dp = 40.dp
 ) {
     Image(
         painter = painterResource(id = iconRes),
@@ -392,7 +392,7 @@ fun OneUiSwitch(
         ) {
             Box(
                 modifier = Modifier
-                    .offset(x = thumbOffset)
+                    .offset { IntOffset(thumbOffset.roundToPx(), 0) }
                     .size(22.dp)
                     .clip(CircleShape)
                     .background(Color.White.copy(alpha = if (enabled) 1f else 0.7f))
@@ -409,9 +409,9 @@ fun PinDotsRow(
     enteredLength: Int,
     shakeTrigger: Int,
     isError: Boolean,
+    modifier: Modifier = Modifier,
     filledColor: Color = MaterialTheme.colorScheme.primary,
-    emptyColor: Color = MaterialTheme.colorScheme.outline,
-    modifier: Modifier = Modifier
+    emptyColor: Color = MaterialTheme.colorScheme.outline
 ) {
     val ajColors = LocalAjColors.current
     val shakeOffset = remember { Animatable(0f) }
@@ -485,6 +485,7 @@ fun OneUiPinKeypad(
     onDigit: (String) -> Unit,
     onBackspace: () -> Unit,
     onConfirm: () -> Unit,
+    modifier: Modifier = Modifier,
     onFingerprint: () -> Unit = {},
     scrambled: Boolean = false,
     scrambleSeed: Int = 0,
@@ -492,8 +493,7 @@ fun OneUiPinKeypad(
     keyContentColor: Color? = null,
     keyBorderColor: Color? = null,
     accentColor: Color = MaterialTheme.colorScheme.primary,
-    secondaryTextColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-    modifier: Modifier = Modifier
+    secondaryTextColor: Color = MaterialTheme.colorScheme.onSurfaceVariant
 ) {
     val digits = remember(scrambled, scrambleSeed) {
         val base = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")

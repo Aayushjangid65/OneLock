@@ -5,13 +5,15 @@ import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import androidx.core.service.quicksettings.PendingIntentActivityWrapper
+import androidx.core.service.quicksettings.TileServiceCompat
 import com.example.core.LockStateManager
 import com.example.core.LockStore
 import com.example.ui.lock.LockScreenActivity
 
 /**
  * Quick Settings tile labeled "Lock now". Tapping it immediately clears all temporary
- * unlocks, stops any playing unlock song, locks AJ Lock's settings session, and locks
+ * unlocks, stops any playing unlock song, locks OneLock's settings session, and locks
  * the foreground app right away if it is in the locked list.
  */
 class LockNowTileService : TileService() {
@@ -26,12 +28,11 @@ class LockNowTileService : TileService() {
         val store = LockStore.getInstance(this)
         val fg = LockStateManager.currentForegroundPackage
 
-        LockStateManager.clearAllUnlocksAndStopAudio(this)
-        LockStateManager.lockMainSession()
-
         updateTileUi(subtitle = "All locked")
 
-        if (store.settings.value.isPinSet && fg != null && store.isAppLocked(fg)) {
+        if (store.settings.value.isPinSet && fg != null && fg != packageName && store.isAppLocked(fg)) {
+            LockStateManager.clearAllUnlocksAndStopAudio(this, store)
+            LockStateManager.lockMainSession()
             val intent = Intent(this, LockScreenActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
@@ -39,20 +40,15 @@ class LockNowTileService : TileService() {
                     Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
                 putExtra(LockScreenActivity.EXTRA_TARGET_PACKAGE, fg)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val pendingIntent = PendingIntent.getActivity(
-                    this,
-                    1001,
-                    intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                runCatching { startActivityAndCollapse(pendingIntent) }
-            } else {
-                @Suppress("DEPRECATION")
-                runCatching { startActivityAndCollapse(intent) }
-            }
+            val wrapper = PendingIntentActivityWrapper(
+                this,
+                1001,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT,
+                false
+            )
+            runCatching { TileServiceCompat.startActivityAndCollapse(this, wrapper) }
         } else {
-            // Also trigger LockStateManager's epoch bump so MainActivity locks if currently visible
             LockStateManager.lockAllNow(this)
         }
     }

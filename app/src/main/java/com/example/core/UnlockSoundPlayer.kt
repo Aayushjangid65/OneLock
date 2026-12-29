@@ -8,8 +8,8 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
-import android.net.Uri
 import android.os.Build
+import androidx.core.net.toUri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -86,7 +86,7 @@ object UnlockSoundPlayer {
             return PlayResult.BLOCKED_BY_CALL
         }
 
-        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return PlayResult.ERROR
+        val uri = runCatching { uriString.toUri() }.getOrNull() ?: return PlayResult.ERROR
         val clampedDurationSec = if (durationSeconds == 5 || durationSeconds == 10 || durationSeconds == 30) {
             durationSeconds
         } else {

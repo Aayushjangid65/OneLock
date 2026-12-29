@@ -2,6 +2,7 @@ package com.example.core
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -61,7 +62,11 @@ object BiometricHelper {
         val manager = BiometricManager.from(context)
         return BiometricCapabilities(
             hasFingerprintHardware = pm.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT),
-            hasFaceHardware = pm.hasSystemFeature(PackageManager.FEATURE_FACE),
+            hasFaceHardware = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                pm.hasSystemFeature(PackageManager.FEATURE_FACE)
+            } else {
+                false
+            },
             strongStatus = mapCanAuthenticate(manager.canAuthenticate(STRONG_ONLY)),
             anyBiometricStatus = mapCanAuthenticate(manager.canAuthenticate(STRONG_OR_WEAK))
         )
@@ -85,14 +90,17 @@ object BiometricHelper {
         onFallbackToPin: () -> Unit = {},
         onError: (String) -> Unit = {}
     ) {
+        if (LockStateManager.isBiometricPromptActive) return
         val authenticators = if (strongOnly) STRONG_ONLY else STRONG_OR_WEAK
         val executor = ContextCompat.getMainExecutor(activity)
         val callback = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                LockStateManager.isBiometricPromptActive = false
                 onSuccess()
             }
 
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                LockStateManager.isBiometricPromptActive = false
                 when (errorCode) {
                     BiometricPrompt.ERROR_NEGATIVE_BUTTON,
                     BiometricPrompt.ERROR_USER_CANCELED,
@@ -114,9 +122,11 @@ object BiometricHelper {
             .setConfirmationRequired(false)
             .build()
 
+        LockStateManager.isBiometricPromptActive = true
         runCatching {
             BiometricPrompt(activity, executor, callback).authenticate(promptInfo)
         }.onFailure {
+            LockStateManager.isBiometricPromptActive = false
             onFallbackToPin()
         }
     }

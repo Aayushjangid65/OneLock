@@ -62,6 +62,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import com.example.core.BackupDecryptResult
+import com.example.core.BackupManager
 import com.example.core.BiometricHelper
 import com.example.core.BiometricStatus
 import com.example.core.DeviceSettingsHelper
@@ -69,15 +71,24 @@ import com.example.core.InstalledApp
 import com.example.core.InstalledAppsRepository
 import com.example.core.LockStateManager
 import com.example.core.LockStore
+import com.example.core.RestoredBackupData
 import com.example.core.UnlockSoundPlayer
 import com.example.ui.screens.AppsScreen
+import com.example.ui.screens.ConfirmRestoreBackupDialog
+import com.example.ui.screens.ExportBackupPassphraseDialog
 import com.example.ui.screens.GuideScreen
+import com.example.ui.screens.ImportBackupPassphraseDialog
 import com.example.ui.screens.LockGateContent
 import com.example.ui.screens.PinSetupScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.AjLockTheme
 import com.example.ui.theme.LocalAjColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private enum class MainTab(
     val label: String,
@@ -144,6 +155,7 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
 
         store = LockStore.getInstance(this)
+        LockStateManager.restoreFromStore(this, store)
         applyFlagSecure(store.settings.value.flagSecureEnabled)
         scrambleSeed.intValue = (System.nanoTime() and 0x7FFFFFFF).toInt()
 
@@ -151,6 +163,7 @@ class MainActivity : FragmentActivity() {
             val settings by store.settings.collectAsState()
             val attemptLogs by store.attemptLogs.collectAsState()
             val profiles by store.profiles.collectAsState()
+            val tempUnlockedExpiryWallMs by LockStateManager.tempUnlockedExpiryWallMs.collectAsState()
             val isAuthenticated by LockStateManager.isMainSessionAuthenticated.collectAsState()
             val lockEpoch by LockStateManager.lockEpoch.collectAsState()
             val isPlayingPreview by UnlockSoundPlayer.isPlaying.collectAsState()
@@ -167,6 +180,11 @@ class MainActivity : FragmentActivity() {
             var flowState by remember { mutableStateOf(MainFlowState.NORMAL) }
             var songFeedbackMessage by remember { mutableStateOf<String?>(null) }
             var biometricTestMessage by remember { mutableStateOf<String?>(null) }
+            var showExportPassphraseDialog by remember { mutableStateOf(false) }
+            var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
+            var pendingImportBytes by remember { mutableStateOf<ByteArray?>(null) }
+            var importErrorMessage by remember { mutableStateOf<String?>(null) }
+            var pendingRestoreData by remember { mutableStateOf<RestoredBackupData?>(null) }
 
             val snackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
@@ -220,6 +238,72 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+            val exportBackupLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+            ) { uri ->
+                LockStateManager.isAwaitingExternalSystemFlow = false
+                val passphrase = pendingExportPassphrase
+                pendingExportPassphrase = null
+                if (uri == null || passphrase.isNullOrEmpty()) return@rememberLauncherForActivityResult
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val bytes = BackupManager.exportEncrypted(
+                                settings = store.settings.value,
+                                profiles = store.profiles.value,
+                                passphrase = passphrase,
+                                selfPackageName = packageName
+                            )
+                            contentResolver.openOutputStream(uri)?.use { out ->
+                                out.write(bytes)
+                                out.flush()
+                            } ?: error("Could not open file for writing.")
+                        }
+                    }
+                    snackbarHostState.showSnackbar(
+                        if (result.isSuccess) {
+                            "Encrypted backup saved offline."
+                        } else {
+                            "Could not save backup file."
+                        }
+                    )
+                }
+            }
+
+            val importBackupLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                LockStateManager.isAwaitingExternalSystemFlow = false
+                if (uri == null) return@rememberLauncherForActivityResult
+                scope.launch {
+                    val bytes = withContext(Dispatchers.IO) {
+                        runCatching {
+                            contentResolver.openInputStream(uri)?.use { input ->
+                                val buffer = java.io.ByteArrayOutputStream()
+                                val chunk = ByteArray(8192)
+                                var total = 0
+                                while (true) {
+                                    val read = input.read(chunk)
+                                    if (read <= 0) break
+                                    total += read
+                                    if (total > BackupManager.MAX_BACKUP_BYTES) {
+                                        return@use null
+                                    }
+                                    buffer.write(chunk, 0, read)
+                                }
+                                buffer.toByteArray()
+                            }
+                        }.getOrNull()
+                    }
+                    if (bytes == null || bytes.isEmpty()) {
+                        snackbarHostState.showSnackbar("Could not read backup file (or file is over 2 MB).")
+                    } else {
+                        importErrorMessage = null
+                        pendingImportBytes = bytes
+                    }
+                }
+            }
+
             val strongOnly = settings.strongBiometricOnlyEnabled
             val canUseBiometric = settings.biometricEnabled && biometricStatus == BiometricStatus.AVAILABLE
             LaunchedEffect(settings.isPinSet, isAuthenticated, canUseBiometric, settings.mindfulPauseEnabled, strongOnly) {
@@ -248,6 +332,62 @@ class MainActivity : FragmentActivity() {
             }
 
             AjLockTheme(themeMode = settings.themeMode) {
+                if (showExportPassphraseDialog) {
+                    ExportBackupPassphraseDialog(
+                        onConfirm = { passphrase ->
+                            showExportPassphraseDialog = false
+                            pendingExportPassphrase = passphrase
+                            val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                            LockStateManager.isAwaitingExternalSystemFlow = true
+                            exportBackupLauncher.launch("onelock-backup-$stamp.onelock")
+                        },
+                        onDismiss = { showExportPassphraseDialog = false }
+                    )
+                }
+
+                pendingImportBytes?.let { bytes ->
+                    ImportBackupPassphraseDialog(
+                        errorMessage = importErrorMessage,
+                        onDecrypt = { passphrase ->
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    BackupManager.importEncrypted(bytes, passphrase, packageName)
+                                }
+                                when (res) {
+                                    is BackupDecryptResult.Success -> {
+                                        pendingImportBytes = null
+                                        importErrorMessage = null
+                                        pendingRestoreData = res.data
+                                    }
+                                    is BackupDecryptResult.Error -> {
+                                        importErrorMessage = res.message
+                                    }
+                                }
+                            }
+                        },
+                        onDismiss = {
+                            pendingImportBytes = null
+                            importErrorMessage = null
+                        }
+                    )
+                }
+
+                pendingRestoreData?.let { data ->
+                    ConfirmRestoreBackupDialog(
+                        data = data,
+                        onConfirmRestore = {
+                            store.applyRestoredBackup(data)
+                            pendingRestoreData = null
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    "Restored ${data.lockedPackages.size} apps, ${data.schedules.size} schedules, ${data.profiles.size} profiles."
+                                )
+                            }
+                        },
+                        onDismiss = { pendingRestoreData = null }
+                    )
+                }
+
                 when {
                     !settings.isPinSet -> {
                         PinSetupScreen(
@@ -411,6 +551,10 @@ class MainActivity : FragmentActivity() {
                                     apps = installedApps,
                                     isLoadingApps = isLoadingApps,
                                     lockedPackages = settings.lockedPackages,
+                                    globalRelockTiming = settings.relockTiming,
+                                    perAppRelockTimings = settings.perAppRelockTimings,
+                                    schedules = settings.schedules,
+                                    tempUnlockedExpiryWallMs = tempUnlockedExpiryWallMs,
                                     profiles = profiles,
                                     accessibilityEnabled = accessibilityEnabled,
                                     batteryUnrestricted = batteryUnrestricted,
@@ -418,12 +562,34 @@ class MainActivity : FragmentActivity() {
                                     onToggleLockedFirstSort = { store.setLockedFirstSortEnabled(it) },
                                     onToggleAppLock = { app, locked ->
                                         store.setAppLocked(app.packageName, locked)
+                                        if (!locked) {
+                                            LockStateManager.relockPackage(app.packageName, store)
+                                        }
                                         if (locked && app.isSettingsApp) {
                                             scope.launch {
                                                 snackbarHostState.showSnackbar(
                                                     "Settings locked — helps prevent casual uninstalls."
                                                 )
                                             }
+                                        }
+                                    },
+                                    onSetPerAppRelockTiming = { app, timing ->
+                                        store.setPerAppRelockTiming(app.packageName, timing)
+                                        scope.launch {
+                                            val label = timing?.label ?: "default (${settings.relockTiming.label})"
+                                            snackbarHostState.showSnackbar("${app.label} re-lock set to $label.")
+                                        }
+                                    },
+                                    onTempUnlockApp = { app ->
+                                        LockStateManager.markTemporarilyUnlockedForFiveMinutes(app.packageName, store)
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("${app.label} unlocked for 5 minutes.")
+                                        }
+                                    },
+                                    onRelockAppNow = { app ->
+                                        LockStateManager.relockPackage(app.packageName, store)
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("${app.label} re-locked.")
                                         }
                                     },
                                     onActivateUninstallGuard = {
@@ -482,6 +648,18 @@ class MainActivity : FragmentActivity() {
                                             )
                                         }
                                     },
+                                    onUpdateProfile = { profile, newName, newPkgs ->
+                                        val ok = store.updateProfile(profile.id, newName, newPkgs)
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                if (ok) {
+                                                    "Updated \"$newName\" (${newPkgs.size} apps)."
+                                                } else {
+                                                    "Couldn't update profile (name may already exist)."
+                                                }
+                                            )
+                                        }
+                                    },
                                     onApplyProfile = { profile ->
                                         store.replaceLockedPackages(profile.packages)
                                         scope.launch {
@@ -508,6 +686,7 @@ class MainActivity : FragmentActivity() {
 
                                 MainTab.SETTINGS -> SettingsScreen(
                                     settings = settings,
+                                    installedApps = installedApps,
                                     attemptLogs = attemptLogs,
                                     biometricStatus = biometricStatus,
                                     biometricCapabilities = biometricCapabilities,
@@ -558,7 +737,33 @@ class MainActivity : FragmentActivity() {
                                         DeviceSettingsHelper.openSecuritySettings(this@MainActivity)
                                     },
                                     onRequestChangePin = { flowState = MainFlowState.REAUTH_FOR_CHANGE_PIN },
-                                    onToggleRelockDelay = { store.setRelockDelay30sEnabled(it) },
+                                    onSelectRelockTiming = { timing ->
+                                        store.setRelockTiming(timing)
+                                    },
+                                    onUpsertSchedule = { schedule ->
+                                        val ok = store.upsertSchedule(schedule)
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                if (ok) "Saved schedule \"${schedule.name}\"." else "Max ${LockStore.MAX_SCHEDULES} schedules reached."
+                                            )
+                                        }
+                                    },
+                                    onToggleSchedule = { id, enabled ->
+                                        store.toggleScheduleEnabled(id, enabled)
+                                    },
+                                    onDeleteSchedule = { id ->
+                                        store.deleteSchedule(id)
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Schedule deleted.")
+                                        }
+                                    },
+                                    onRequestExportBackup = {
+                                        showExportPassphraseDialog = true
+                                    },
+                                    onRequestImportBackup = {
+                                        LockStateManager.isAwaitingExternalSystemFlow = true
+                                        importBackupLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                                    },
                                     onToggleScrambledKeypad = { store.setScrambledKeypadEnabled(it) },
                                     onToggleFlipToLock = { store.setFlipToLockEnabled(it) },
                                     onToggleShakeToLock = { store.setShakeToLockEnabled(it) },
@@ -641,6 +846,7 @@ class MainActivity : FragmentActivity() {
                                     onToggleKeypadHaptics = { store.setKeypadHapticsEnabled(it) },
                                     onToggleLockBatteryDate = { store.setShowLockBatteryDateEnabled(it) },
                                     onToggleBigClock = { store.setBigClockEnabled(it) },
+                                    onToggleHideAppName = { store.setHideAppNameOnLockScreenEnabled(it) },
                                     onPreviewLockScreen = {
                                         scrambleSeed.intValue += 1
                                         flowState = MainFlowState.PREVIEW_LOCK_SCREEN
@@ -649,6 +855,7 @@ class MainActivity : FragmentActivity() {
                                 )
 
                                 MainTab.GUIDE -> GuideScreen(
+                                    settings = settings,
                                     accessibilityEnabled = accessibilityEnabled,
                                     batteryUnrestricted = batteryUnrestricted,
                                     biometricStatus = biometricStatus,
@@ -675,13 +882,15 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         LockStateManager.isAwaitingExternalSystemFlow = false
         resumeTick.intValue += 1
-        scrambleSeed.intValue += 1
     }
 
     override fun onStop() {
         super.onStop()
         UnlockSoundPlayer.stop(this)
-        if (!isChangingConfigurations && !LockStateManager.isAwaitingExternalSystemFlow) {
+        if (!isChangingConfigurations &&
+            !LockStateManager.isAwaitingExternalSystemFlow &&
+            !LockStateManager.isBiometricPromptActive
+        ) {
             LockStateManager.lockMainSession()
             hasAutoPromptedBiometric = false
         }

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Icon
@@ -94,6 +95,8 @@ fun LockGateContent(
     onRequestFingerprint: () -> Unit,
     lockScreenStyle: LockScreenStyle = LockScreenStyle.ONE_UI,
     customMessage: String = "",
+    scheduleNote: String? = null,
+    logAppLabel: String = appName,
     scrambledKeypad: Boolean = false,
     scrambleSeed: Int = 0,
     keypadAlignment: KeypadAlignment = KeypadAlignment.CENTER,
@@ -350,6 +353,38 @@ fun LockGateContent(
                     color = secondaryTextColor,
                     textAlign = TextAlign.Center
                 )
+
+                if (!scheduleNote.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (!isDarkMood) {
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+                        } else {
+                            Color.White.copy(alpha = 0.12f)
+                        },
+                        modifier = Modifier.testTag("lock_schedule_note")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = primaryTextColor.copy(alpha = 0.85f),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = scheduleNote,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = primaryTextColor,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
 
                 if (customMessage.isNotBlank()) {
                     Spacer(modifier = Modifier.height(10.dp))
@@ -621,7 +656,7 @@ fun LockGateContent(
                                     if (keypadHapticsEnabled) {
                                         DeviceSettingsHelper.vibrateLight(context, errorPattern = true)
                                     }
-                                    val cooldownMs = store.recordFailedPinAttempt(appLabel = appName)
+                                    val cooldownMs = store.recordFailedPinAttempt(appLabel = logAppLabel)
                                     enteredPin = ""
                                     shakeTrigger += 1
                                     if (cooldownMs > 0L) {
